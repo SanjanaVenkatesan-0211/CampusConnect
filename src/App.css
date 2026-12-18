@@ -55,3 +55,31 @@
 .issue-photo { border-top:1px solid var(--line);padding-top:12px;display:flex;flex-direction:column;gap:8px }
 .issue-photo img { max-width:100%;max-height:420px;object-fit:contain;object-position:left;border-radius:8px;border:1px solid var(--line) }
 @media(max-width:600px){.facility-checks{grid-template-columns:1fr}.issue-detail-meta{grid-template-columns:1fr}}
+.smart-match-panel { background:linear-gradient(135deg,#fff 0%,#f8f7ff 100%);border:1px solid #e4e0ff;border-radius:12px;padding:17px;margin-top:12px }
+.smart-match-heading { display:flex;align-items:center;justify-content:space-between;gap:14px }
+.smart-match-title { display:flex;align-items:center;gap:11px }
+.smart-match-title h2 { font-size:16px;margin:0 }
+.smart-match-title p { font-size:11px;color:var(--muted);margin:4px 0 0 }
+.smart-match-icon { width:38px;height:38px;border-radius:10px;background:#eeecff;color:var(--primary);display:grid;place-items:center }
+.smart-match-controls { display:flex;align-items:center;gap:18px;margin-top:14px }
+.smart-match-controls>label { display:flex;flex-direction:column;gap:6px;color:#596275;font-size:11px;font-weight:700 }
+.smart-match-controls>label input { width:150px;border:1px solid var(--line);border-radius:8px;padding:9px 10px }
+.smart-facilities { display:flex;align-items:center;gap:12px;flex-wrap:wrap;border:0;padding:0;margin:0 }
+.smart-facilities legend { color:#596275;font-size:11px;font-weight:700;margin-bottom:6px }
+.smart-facilities label { display:flex;align-items:center;gap:5px;color:#596275;font-size:11px }
+.smart-results,.smart-alternative,.smart-empty { border-top:1px solid #e8e5fb;margin-top:14px;padding-top:12px }
+.smart-result-caption { margin:0 0 8px;color:var(--muted);font-size:11px }
+.smart-room-list { display:flex;flex-direction:column;gap:6px }
+.smart-room { width:100%;display:flex;align-items:center;gap:11px;border:1px solid var(--line);border-radius:9px;background:#fff;padding:10px;text-align:left }
+.smart-room:hover { border-color:#aaa4f6 }
+.smart-rank { width:25px;height:25px;border-radius:50%;background:#eeecff;color:var(--primary);display:grid;place-items:center;font-size:11px;font-weight:800;flex:0 0 auto }
+.smart-room-copy { display:flex;flex-direction:column;gap:4px;flex:1 }
+.smart-room-copy strong { font-size:12px;color:var(--ink) }
+.smart-room-copy small { margin-left:6px;border-radius:999px;padding:3px 6px;background:#dcfce7;color:#15803d;font-size:9px }
+.smart-room-copy>span { color:var(--muted);font-size:10px }
+.smart-utilization { color:var(--primary);font-size:14px;font-weight:800;text-align:right }
+.smart-utilization small { display:block;color:var(--muted);font-size:9px;font-weight:500 }
+.smart-alternative { display:flex;align-items:center;justify-content:space-between;gap:14px }
+.smart-alternative strong { font-size:12px }
+.smart-alternative p,.smart-empty { color:var(--muted);font-size:11px;margin:5px 0 0 }
+@media(max-width:600px){.smart-match-heading,.smart-match-controls,.smart-alternative{align-items:stretch;flex-direction:column}.smart-match-heading .primary-btn{width:100%}.smart-facilities{gap:9px}}

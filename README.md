@@ -32,6 +32,8 @@ The schema seed also creates sample buildings, floors, classrooms, and maintenan
 
 Administrators can open a maintenance ticket with **View details** to inspect its description, priority, status, and attached photograph. Classroom registration captures its building, floor, capacity, facilities, and other-facility notes.
 
+The classroom finder includes **SmartMatch**, which ranks available rooms by class size and required facilities, then suggests nearby time slots when no matching room is available.
+
 ## Backend location
 
 There is no separate Node/Express backend folder. Supabase is the hosted backend: `supabase/schema.sql` defines its database, constraints, triggers, and RLS policies; `src/lib/supabase.js` initializes the frontend client; and `src/lib/campusService.js` contains database operations. Never put a Supabase service-role key in the frontend.

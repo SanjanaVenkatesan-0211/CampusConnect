@@ -4,7 +4,7 @@ import {
   LayoutDashboard, Building2, CalendarDays, Wrench, Users, Settings,
   Search, Bell, ChevronDown, Plus, SlidersHorizontal, MapPin,
   Monitor, Wifi, Wind, Presentation, LogOut, ArrowLeft, CheckCircle2,
-  AlertTriangle, X, UploadCloud
+  AlertTriangle, X, UploadCloud, Sparkles
 } from 'lucide-react'
 import { BarChart, Bar, PieChart, Pie, Cell, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts'
 import { supabase, isSupabaseConfigured } from './lib/supabase'
@@ -216,6 +216,10 @@ function Classrooms({ rooms, bookings, setBookings }) {
   const [selectedSlot, setSelectedSlot] = useState('')
   const [availabilityResult, setAvailabilityResult] = useState({ key: '', statuses: {} })
   const [availabilityError, setAvailabilityError] = useState('')
+  const [matchStudents, setMatchStudents] = useState('30')
+  const [matchFacilities, setMatchFacilities] = useState({ ac: false, smartboard: false, projector: false, wifi: false })
+  const [smartResult, setSmartResult] = useState(null)
+  const [smartSearching, setSmartSearching] = useState(false)
   const timeSlots = useMemo(() => getTimeSlots(selectedDate), [selectedDate])
   const activeSlot = timeSlots.some(slot => slot.start === selectedSlot)
     ? selectedSlot
@@ -277,6 +281,78 @@ function Classrooms({ rooms, bookings, setBookings }) {
           : 'checking'
         : demoAvailability[room.id] || 'unknown',
   })), [filtered, activeSlot, availabilityResult, availabilityKey, demoAvailability])
+
+  const rankMatches = (matchingRooms) => matchingRooms
+    .sort((a, b) => a.capacity - b.capacity || b.id - a.id)
+    .slice(0, 3)
+
+  const findSmartMatch = async () => {
+    const attendeeCount = Number(matchStudents)
+    if (!attendeeCount || attendeeCount < 1) {
+      setSmartResult({ type: 'none', message: 'Enter a valid student count to get a recommendation.' })
+      return
+    }
+
+    const requiredFacilities = Object.keys(matchFacilities).filter(facility => matchFacilities[facility])
+    const suitableRooms = filtered.filter(room =>
+      room.capacity >= attendeeCount && requiredFacilities.every(facility => room[facility])
+    )
+    if (!suitableRooms.length) {
+      setSmartResult({
+        type: 'none',
+        message: 'No room matches this capacity and facility combination. Try reducing the class size or changing the requirements.',
+      })
+      return
+    }
+
+    const currentlyAvailable = roomsForSlot
+      .filter(room => room.status === 'available' && suitableRooms.some(suitable => suitable.id === room.id))
+    if (currentlyAvailable.length) {
+      setSmartResult({ type: 'current', date: selectedDate, slot: activeSlot, rooms: rankMatches(currentlyAvailable) })
+      return
+    }
+
+    setSmartSearching(true)
+    setSmartResult(null)
+    try {
+      const nextDate = localDateString(new Date(new Date(`${selectedDate}T00:00:00`).getTime() + 86400000))
+      const candidates = [
+        ...timeSlots.filter(slot => slot.start > activeSlot).slice(0, 3).map(slot => ({ date: selectedDate, slot })),
+        ...getTimeSlots(nextDate).slice(0, 3).map(slot => ({ date: nextDate, slot })),
+      ]
+      const alternatives = await Promise.all(candidates.map(async candidate => {
+        let statuses
+        if (isSupabaseConfigured) {
+          const end = `${String(Number(candidate.slot.start.slice(0, 2)) + 1).padStart(2, '0')}:00`
+          const result = await getRoomAvailability(candidate.date, candidate.slot.start, end)
+          statuses = new Map(result.map(item => [item.classroom_id, item.status]))
+        } else {
+          statuses = new Map(suitableRooms.map(room => {
+            const end = candidate.slot.end
+            const conflict = bookings.some(booking =>
+              (booking.classroomId === room.id || booking.room === room.room) &&
+              booking.date === candidate.date && booking.status === 'confirmed' &&
+              candidate.slot.start < booking.end && end > booking.start
+            )
+            return [room.id, room.status === 'restricted' ? 'restricted' : conflict ? 'reserved' : 'available']
+          }))
+        }
+        return {
+          ...candidate,
+          rooms: rankMatches(suitableRooms.filter(room => statuses.get(room.id) === 'available')),
+        }
+      }))
+      const alternative = alternatives.find(candidate => candidate.rooms.length)
+      setSmartResult(alternative
+        ? { type: 'alternative', ...alternative }
+        : { type: 'none', message: 'No matching room was found in the next available slots. Try another date or adjust your requirements.' })
+    } catch (error) {
+      setToast(`Could not find an alternative slot: ${error.message}`)
+      setSmartResult({ type: 'none', message: 'Availability could not be checked. Please try again.' })
+    } finally {
+      setSmartSearching(false)
+    }
+  }
 
   const book = async (event) => {
     event.preventDefault()
@@ -345,28 +421,76 @@ function Classrooms({ rooms, bookings, setBookings }) {
     <div className="page-heading"><div><span>Classroom Availability</span><h1>Find a classroom</h1></div></div>
     {toast && <div className="toast" onClick={() => setToast('')}><CheckCircle2 size={18} />{toast}<X size={15} /></div>}
     <section className="filter-bar">
-      <div className="select-field"><label>Building</label><select value={building} onChange={e => setBuilding(e.target.value)}>{buildings.map(b => <option key={b.id}>{b.name}</option>)}</select></div>
-      <div className="select-field"><label>Floor</label><select value={floor} onChange={e => setFloor(Number(e.target.value))}><option value={3}>3rd Floor</option><option value={2}>2nd Floor</option><option value={1}>1st Floor</option></select></div>
-      <div className="select-field grow"><label>Search</label><div className="inline-input"><Search size={16} /><input value={search} onChange={e => setSearch(e.target.value)} placeholder="Room number" /></div></div>
+      <div className="select-field"><label>Building</label><select value={building} onChange={e => { setBuilding(e.target.value); setSmartResult(null) }}>{buildings.map(b => <option key={b.id}>{b.name}</option>)}</select></div>
+      <div className="select-field"><label>Floor</label><select value={floor} onChange={e => { setFloor(Number(e.target.value)); setSmartResult(null) }}><option value={3}>3rd Floor</option><option value={2}>2nd Floor</option><option value={1}>1st Floor</option></select></div>
+      <div className="select-field grow"><label>Search</label><div className="inline-input"><Search size={16} /><input value={search} onChange={e => { setSearch(e.target.value); setSmartResult(null) }} placeholder="Room number" /></div></div>
       <button className="filter-btn" aria-expanded={filtersOpen} onClick={() => setFiltersOpen(open => !open)}><SlidersHorizontal size={17} /> Filters{activeFilterCount > 0 && <span className="filter-count">{activeFilterCount}</span>}</button>
     </section>
     {filtersOpen && <section className="advanced-filters">
-      <label className="capacity-filter">Minimum seating capacity<input type="number" min="1" value={minimumCapacity} onChange={e => setMinimumCapacity(e.target.value)} placeholder="Any capacity" /></label>
+      <label className="capacity-filter">Minimum seating capacity<input type="number" min="1" value={minimumCapacity} onChange={e => { setMinimumCapacity(e.target.value); setSmartResult(null) }} placeholder="Any capacity" /></label>
       <div className="facility-filter">
-        {Object.keys(filters).map(key => <button key={key} className={filters[key] ? 'active' : ''} onClick={() => setFilters(current => ({ ...current, [key]: !current[key] }))}>{key === 'ac' ? 'AC' : key === 'smartboard' ? 'Smartboard' : key[0].toUpperCase() + key.slice(1)}</button>)}
-        <button className="clear" onClick={() => { setFilters({ ac: false, smartboard: false, projector: false, wifi: false }); setMinimumCapacity('') }}>Clear all</button>
+        {Object.keys(filters).map(key => <button key={key} className={filters[key] ? 'active' : ''} onClick={() => { setFilters(current => ({ ...current, [key]: !current[key] })); setSmartResult(null) }}>{key === 'ac' ? 'AC' : key === 'smartboard' ? 'Smartboard' : key[0].toUpperCase() + key.slice(1)}</button>)}
+        <button className="clear" onClick={() => { setFilters({ ac: false, smartboard: false, projector: false, wifi: false }); setMinimumCapacity(''); setSmartResult(null) }}>Clear all</button>
       </div>
     </section>}
     <section className="slot-panel">
       <div className="slot-heading"><div><strong>Choose a date and time</strong><span>Room availability updates for your selected slot</span></div>
         <label className="slot-date">Booking date<input type="date" min={localDateString()} value={selectedDate} onChange={e => {
+          setSmartResult(null)
           setSelectedDate(e.target.value)
           setSelectedSlot(getTimeSlots(e.target.value)[0]?.start || '')
         }} /></label>
       </div>
-      {timeSlots.length ? <div className="time-slots">{timeSlots.map(slot => <button key={slot.start} className={activeSlot === slot.start ? 'selected' : ''} onClick={() => setSelectedSlot(slot.start)}>{formatTime(slot.start)} – {formatTime(slot.end)}</button>)}</div> :
+      {timeSlots.length ? <div className="time-slots">{timeSlots.map(slot => <button key={slot.start} className={activeSlot === slot.start ? 'selected' : ''} onClick={() => { setSelectedSlot(slot.start); setSmartResult(null) }}>{formatTime(slot.start)} – {formatTime(slot.end)}</button>)}</div> :
         <p className="slot-message">No bookable time slots remain today. Choose another date.</p>}
       {availabilityError && <p className="slot-error">Could not load availability: {availabilityError}</p>}
+    </section>
+    <section className="smart-match-panel">
+      <div className="smart-match-heading">
+        <div className="smart-match-title">
+          <div className="smart-match-icon"><Sparkles size={19} /></div>
+          <div><h2>SmartMatch</h2><p>Find the best-fit available room for your class.</p></div>
+        </div>
+        <button
+          className="primary-btn"
+          type="button"
+          onClick={findSmartMatch}
+          disabled={smartSearching || !activeSlot || roomsForSlot.some(room => room.status === 'checking')}
+        >
+          <Sparkles size={16} />{smartSearching ? 'Finding a match…' : 'Find my best room'}
+        </button>
+      </div>
+      <div className="smart-match-controls">
+        <label>Expected students<input type="number" min="1" value={matchStudents} onChange={e => { setMatchStudents(e.target.value); setSmartResult(null) }} /></label>
+        <fieldset className="smart-facilities">
+          <legend>Must-have facilities</legend>
+          {Object.keys(matchFacilities).map(facility => (
+            <label key={facility}>
+              <input type="checkbox" checked={matchFacilities[facility]} onChange={e => { setMatchFacilities(current => ({ ...current, [facility]: e.target.checked })); setSmartResult(null) }} />
+              {facility === 'ac' ? 'AC' : facility === 'wifi' ? 'Wi-Fi' : facility[0].toUpperCase() + facility.slice(1)}
+            </label>
+          ))}
+        </fieldset>
+      </div>
+      {smartResult?.type === 'current' && <div className="smart-results">
+        <p className="smart-result-caption">Best matches for {matchStudents} students · {smartResult.date} · {formatTime(smartResult.slot)}</p>
+        <div className="smart-room-list">{smartResult.rooms.map((room, index) => (
+          <button className="smart-room" key={room.id} onClick={() => setSelected(room)}>
+            <span className="smart-rank">{index + 1}</span>
+            <span className="smart-room-copy"><strong>{room.room} <small>{index === 0 ? 'Best fit' : 'Good fit'}</small></strong><span>{room.building} · Floor {room.floor} · {room.capacity} seats</span></span>
+            <span className="smart-utilization">{Math.round(Number(matchStudents) / room.capacity * 100)}%<small>capacity fit</small></span>
+          </button>
+        ))}</div>
+      </div>}
+      {smartResult?.type === 'alternative' && <div className="smart-alternative">
+        <div><strong>No suitable room is free in the selected slot.</strong><p>Try {smartResult.date} · {formatTime(smartResult.slot.start)}–{formatTime(smartResult.slot.end)} with {smartResult.rooms[0].room} ({smartResult.rooms[0].capacity} seats).</p></div>
+        <button className="secondary-btn" onClick={() => {
+          setSelectedDate(smartResult.date)
+          setSelectedSlot(smartResult.slot.start)
+          setSmartResult(null)
+        }}>Use suggested time</button>
+      </div>}
+      {smartResult?.type === 'none' && <p className="smart-empty">{smartResult.message}</p>}
     </section>
     <div className="legend"><span><i className="green-dot" />Available for this slot</span><span><i className="red-dot" />Occupied now</span><span><i className="yellow-dot" />Reserved</span><span><i className="grey-dot" />Restricted</span></div>
     <div className="room-grid">
