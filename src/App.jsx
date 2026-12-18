@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { BrowserRouter, NavLink, Route, Routes, Navigate, useNavigate } from 'react-router-dom'
 import {
   LayoutDashboard, Building2, CalendarDays, Wrench, Users, Settings,
   Search, Bell, ChevronDown, Plus, SlidersHorizontal, MapPin,
   Monitor, Wifi, Wind, Presentation, LogOut, ArrowLeft, CheckCircle2,
-  AlertTriangle, X, UploadCloud, Sparkles
+  AlertTriangle, X, UploadCloud, Sparkles, Mic, MicOff, Volume2
 } from 'lucide-react'
 import { BarChart, Bar, PieChart, Pie, Cell, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts'
 import { supabase, isSupabaseConfigured } from './lib/supabase'
@@ -220,12 +220,23 @@ function Classrooms({ rooms, bookings, setBookings }) {
   const [matchFacilities, setMatchFacilities] = useState({ ac: false, smartboard: false, projector: false, wifi: false })
   const [smartResult, setSmartResult] = useState(null)
   const [smartSearching, setSmartSearching] = useState(false)
+  const [voiceListening, setVoiceListening] = useState(false)
+  const [voiceStatus, setVoiceStatus] = useState('')
+  const [voiceTranscript, setVoiceTranscript] = useState('')
+  const [voiceAnswer, setVoiceAnswer] = useState('')
+  const recognitionRef = useRef(null)
   const timeSlots = useMemo(() => getTimeSlots(selectedDate), [selectedDate])
   const activeSlot = timeSlots.some(slot => slot.start === selectedSlot)
     ? selectedSlot
     : timeSlots[0]?.start || ''
   const availabilityKey = `${selectedDate}:${activeSlot}`
   const activeFilterCount = Object.values(filters).filter(Boolean).length + (Number(minimumCapacity) > 0 ? 1 : 0)
+  const voiceSupported = typeof window !== 'undefined' && Boolean(window.SpeechRecognition || window.webkitSpeechRecognition)
+
+  useEffect(() => () => {
+    recognitionRef.current?.abort()
+    window.speechSynthesis?.cancel()
+  }, [])
 
   const demoAvailability = useMemo(() => {
     if (isSupabaseConfigured || !activeSlot) return {}
@@ -286,29 +297,58 @@ function Classrooms({ rooms, bookings, setBookings }) {
     .sort((a, b) => a.capacity - b.capacity || b.id - a.id)
     .slice(0, 3)
 
-  const findSmartMatch = async () => {
-    const attendeeCount = Number(matchStudents)
+  const speakAssistant = (message) => {
+    setVoiceAnswer(message)
+    if (!window.speechSynthesis) return
+    window.speechSynthesis.cancel()
+    const utterance = new SpeechSynthesisUtterance(message)
+    utterance.lang = 'en-IN'
+    window.speechSynthesis.speak(utterance)
+  }
+
+  const findSmartMatch = async ({
+    attendeeCount = Number(matchStudents),
+    requiredFacilities = Object.keys(matchFacilities).filter(facility => matchFacilities[facility]),
+    voiceResponse = false,
+  } = {}) => {
+    const respond = message => {
+      if (!voiceResponse) return
+      setVoiceStatus(message)
+      speakAssistant(message)
+    }
+
     if (!attendeeCount || attendeeCount < 1) {
-      setSmartResult({ type: 'none', message: 'Enter a valid student count to get a recommendation.' })
+      const message = 'Enter a valid student count to get a recommendation.'
+      setSmartResult({ type: 'none', message })
+      respond(message)
       return
     }
 
-    const requiredFacilities = Object.keys(matchFacilities).filter(facility => matchFacilities[facility])
     const suitableRooms = filtered.filter(room =>
       room.capacity >= attendeeCount && requiredFacilities.every(facility => room[facility])
     )
     if (!suitableRooms.length) {
+      const message = 'No room matches this capacity and facility combination. Try reducing the class size or changing the requirements.'
       setSmartResult({
         type: 'none',
-        message: 'No room matches this capacity and facility combination. Try reducing the class size or changing the requirements.',
+        message,
       })
+      respond(message)
       return
     }
 
     const currentlyAvailable = roomsForSlot
       .filter(room => room.status === 'available' && suitableRooms.some(suitable => suitable.id === room.id))
     if (currentlyAvailable.length) {
-      setSmartResult({ type: 'current', date: selectedDate, slot: activeSlot, rooms: rankMatches(currentlyAvailable) })
+      const rankedRooms = rankMatches(currentlyAvailable)
+      setSmartResult({ type: 'current', date: selectedDate, slot: activeSlot, rooms: rankedRooms })
+      const bestRoom = rankedRooms[0]
+      const dateLabel = new Date(`${selectedDate}T00:00:00`).toLocaleDateString('en-IN', {
+        weekday: 'long',
+        day: 'numeric',
+        month: 'long',
+      })
+      respond(`For ${dateLabel} at ${formatTime(activeSlot)}, I found ${rankedRooms.length} available ${rankedRooms.length === 1 ? 'classroom' : 'classrooms'}. The best match is ${bestRoom.room}, with ${bestRoom.capacity} seats, in ${bestRoom.building}, floor ${bestRoom.floor}.`)
       return
     }
 
@@ -343,14 +383,94 @@ function Classrooms({ rooms, bookings, setBookings }) {
         }
       }))
       const alternative = alternatives.find(candidate => candidate.rooms.length)
-      setSmartResult(alternative
-        ? { type: 'alternative', ...alternative }
-        : { type: 'none', message: 'No matching room was found in the next available slots. Try another date or adjust your requirements.' })
+      if (alternative) {
+        setSmartResult({ type: 'alternative', ...alternative })
+        const bestRoom = alternative.rooms[0]
+        respond(`No matching classroom is free at the selected time. The nearest available match is ${bestRoom.room} on ${alternative.date} at ${formatTime(alternative.slot.start)}.`)
+      } else {
+        const message = 'No matching room was found in the next available slots. Try another date or adjust your requirements.'
+        setSmartResult({ type: 'none', message })
+        respond(message)
+      }
     } catch (error) {
       setToast(`Could not find an alternative slot: ${error.message}`)
-      setSmartResult({ type: 'none', message: 'Availability could not be checked. Please try again.' })
+      const message = 'Availability could not be checked. Please try again.'
+      setSmartResult({ type: 'none', message })
+      respond(message)
     } finally {
       setSmartSearching(false)
+    }
+  }
+
+  const startVoiceAssistant = () => {
+    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition
+    if (!Recognition) {
+      setVoiceStatus('Voice input is not supported in this browser. Use Chrome or Edge, or choose the date and time and run SmartMatch manually.')
+      return
+    }
+
+    const recognition = new Recognition()
+    recognition.lang = 'en-IN'
+    recognition.interimResults = false
+    recognition.maxAlternatives = 1
+    recognition.onstart = () => {
+      setVoiceListening(true)
+      setVoiceStatus('Listening… Ask for a room by class size and facilities.')
+    }
+    recognition.onresult = event => {
+      const transcript = event.results[0][0].transcript.trim()
+      const normalized = transcript.toLowerCase()
+      setVoiceTranscript(transcript)
+
+      const attendeeMatch = normalized.match(/\b(?:for|accommodate|accommodating)\s+(\d+)\b/) ||
+        normalized.match(/\b(\d+)\s+(?:students?|people|attendees|persons?|seats)\b/)
+      const attendeeCount = attendeeMatch ? Number(attendeeMatch[1]) : Number(matchStudents)
+      const facilityPatterns = {
+        ac: /\b(?:ac|air[- ]?conditioning|air[- ]?conditioned)\b/,
+        smartboard: /\bsmart[\s-]?boards?\b/,
+        projector: /\bprojectors?\b/,
+        wifi: /\bwi[\s-]?fi\b/,
+      }
+      const spokenFacilities = Object.keys(facilityPatterns).filter(facility => facilityPatterns[facility].test(normalized))
+      const requestedFacilities = spokenFacilities.length
+        ? spokenFacilities
+        : Object.keys(matchFacilities).filter(facility => matchFacilities[facility])
+      const updatedFacilities = Object.fromEntries(Object.keys(matchFacilities).map(facility => [
+        facility,
+        requestedFacilities.includes(facility),
+      ]))
+      const dateLabel = new Date(`${selectedDate}T00:00:00`).toLocaleDateString('en-IN', {
+        weekday: 'long',
+        day: 'numeric',
+        month: 'long',
+      })
+
+      setMatchStudents(String(attendeeCount))
+      setMatchFacilities(updatedFacilities)
+      setSmartResult(null)
+      setVoiceStatus(`Checking ${attendeeCount} students for ${dateLabel} at ${formatTime(activeSlot)}…`)
+      findSmartMatch({
+        attendeeCount,
+        requiredFacilities: requestedFacilities,
+        voiceResponse: true,
+      })
+    }
+    recognition.onerror = event => {
+      setVoiceListening(false)
+      const message = event.error === 'not-allowed'
+        ? 'Microphone access was denied. Allow microphone access in your browser settings and try again.'
+        : event.error === 'no-speech'
+          ? 'I did not hear anything. Try again in a quieter place.'
+          : `Voice input failed (${event.error}). Please try again or use the manual controls.`
+      setVoiceStatus(message)
+    }
+    recognition.onend = () => setVoiceListening(false)
+    recognitionRef.current = recognition
+    try {
+      recognition.start()
+    } catch (error) {
+      setVoiceListening(false)
+      setVoiceStatus(`Could not start voice input: ${error.message}`)
     }
   }
 
@@ -471,6 +591,35 @@ function Classrooms({ rooms, bookings, setBookings }) {
             </label>
           ))}
         </fieldset>
+      </div>
+      <div className="voice-assistant">
+        <button
+          className={`voice-button${voiceListening ? ' listening' : ''}`}
+          type="button"
+          onClick={() => {
+            if (voiceListening) {
+              recognitionRef.current?.stop()
+              setVoiceStatus('Voice search stopped.')
+            } else {
+              startVoiceAssistant()
+            }
+          }}
+          disabled={smartSearching || !activeSlot || roomsForSlot.some(room => room.status === 'checking')}
+          aria-label={voiceListening ? 'Stop voice search' : 'Start voice assistant'}
+        >
+          {voiceListening ? <MicOff size={17} /> : <Mic size={17} />}
+          {voiceListening ? 'Stop listening' : 'Ask by voice'}
+        </button>
+        <div className="voice-assistant-copy" role="status" aria-live="polite">
+          <strong>Voice assistant</strong>
+          <p>{voiceStatus || (voiceSupported
+            ? 'Try “find a room for 40 students with a projector”. It checks the date and time selected above.'
+            : 'Voice input needs a supported browser such as Chrome or Edge. You can still use the date, time, and SmartMatch controls above.')}</p>
+          {voiceTranscript && <small>You said: “{voiceTranscript}”</small>}
+        </div>
+        {voiceAnswer && <button className="voice-repeat" type="button" onClick={() => speakAssistant(voiceAnswer)} aria-label="Repeat the voice assistant response">
+          <Volume2 size={16} /> Repeat
+        </button>}
       </div>
       {smartResult?.type === 'current' && <div className="smart-results">
         <p className="smart-result-caption">Best matches for {matchStudents} students · {smartResult.date} · {formatTime(smartResult.slot)}</p>

@@ -34,6 +34,8 @@ Administrators can open a maintenance ticket with **View details** to inspect it
 
 The classroom finder includes **SmartMatch**, which ranks available rooms by class size and required facilities, then suggests nearby time slots when no matching room is available.
 
+The SmartMatch voice assistant accepts spoken room requests (for example, “find a room for 40 students with a projector”) and reads the recommendation aloud. Choose the booking date and time first. Voice input uses the browser Speech Recognition API and requires microphone permission; Chrome or Edge is recommended. No extra backend service or database migration is needed.
+
 ## Backend location
 
 There is no separate Node/Express backend folder. Supabase is the hosted backend: `supabase/schema.sql` defines its database, constraints, triggers, and RLS policies; `src/lib/supabase.js` initializes the frontend client; and `src/lib/campusService.js` contains database operations. Never put a Supabase service-role key in the frontend.
