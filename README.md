@@ -34,7 +34,7 @@ Administrators can open a maintenance ticket with **View details** to inspect it
 
 The classroom finder includes **SmartMatch**, which ranks available rooms by class size and required facilities, then suggests nearby time slots when no matching room is available.
 
-The SmartMatch voice assistant accepts spoken room requests (for example, “find a room for 40 students with a projector”) and reads the recommendation aloud. Choose the booking date and time first. Voice input uses the browser Speech Recognition API and requires microphone permission; Chrome or Edge is recommended. No extra backend service or database migration is needed.
+The SmartMatch voice assistant accepts spoken room requests (for example, “find a room with capacity 40 in Engineering Block tomorrow at 10 AM”), searches every floor in the requested building, and reads the recommendation aloud. It recognizes common date, time, building, capacity, and facility phrases; if a date or time is omitted, it uses the current selections. Voice input uses the browser Speech Recognition API and requires microphone permission; Chrome or Edge is recommended. No extra backend service or database migration is needed.
 
 ## Backend location
 

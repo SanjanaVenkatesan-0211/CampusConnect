@@ -41,6 +41,67 @@ function localDateString(date = new Date()) {
   return `${year}-${month}-${day}`
 }
 
+function parseSpokenDate(text) {
+  const today = new Date()
+  const normalized = text.toLowerCase()
+  const offset = /\bday after tomorrow\b/.test(normalized) ? 2 : /\btomorrow\b/.test(normalized) ? 1 : 0
+  if (offset || /\btoday\b/.test(normalized)) {
+    today.setDate(today.getDate() + offset)
+    return localDateString(today)
+  }
+
+  const weekdayNames = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']
+  const weekdayMatch = normalized.match(/\b(next\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/)
+  if (weekdayMatch) {
+    const targetDay = weekdayNames.indexOf(weekdayMatch[2])
+    let daysAhead = (targetDay - today.getDay() + 7) % 7
+    if (weekdayMatch[1] && daysAhead === 0) daysAhead = 7
+    today.setDate(today.getDate() + daysAhead)
+    return localDateString(today)
+  }
+
+  const isoMatch = normalized.match(/\b(20\d{2})[-/](\d{1,2})[-/](\d{1,2})\b/)
+  if (isoMatch) {
+    const date = new Date(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]))
+    if (date.getFullYear() === Number(isoMatch[1]) && date.getMonth() === Number(isoMatch[2]) - 1 && date.getDate() === Number(isoMatch[3])) {
+      return localDateString(date)
+    }
+  }
+
+  const months = 'january february march april may june july august september october november december'.split(' ')
+  const monthPattern = months.join('|')
+  const monthFirst = normalized.match(new RegExp(`\\b(${monthPattern})\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(20\\d{2}))?\\b`))
+  const dayFirst = normalized.match(new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(${monthPattern})(?:\\s+(20\\d{2}))?\\b`))
+  const dateMatch = monthFirst
+    ? { month: months.indexOf(monthFirst[1]), day: Number(monthFirst[2]), year: Number(monthFirst[3]) || today.getFullYear() }
+    : dayFirst
+      ? { month: months.indexOf(dayFirst[2]), day: Number(dayFirst[1]), year: Number(dayFirst[3]) || today.getFullYear() }
+      : null
+  if (dateMatch) {
+    let date = new Date(dateMatch.year, dateMatch.month, dateMatch.day)
+    if (date.getMonth() !== dateMatch.month || date.getDate() !== dateMatch.day) return null
+    if (!monthFirst?.[3] && !dayFirst?.[3] && date < new Date(today.getFullYear(), today.getMonth(), today.getDate())) {
+      date = new Date(date.getFullYear() + 1, date.getMonth(), date.getDate())
+    }
+    return localDateString(date)
+  }
+  return null
+}
+
+function parseSpokenTime(text) {
+  const normalized = text.toLowerCase().replace(/\./g, '')
+  const twelveHour = normalized.match(/\b(?:at\s*)?(\d{1,2})(?::(\d{2}))?\s*(a|p)m\b/)
+  if (twelveHour) {
+    let hour = Number(twelveHour[1]) % 12
+    if (twelveHour[3] === 'p') hour += 12
+    return `${String(hour).padStart(2, '0')}:${twelveHour[2] || '00'}`
+  }
+  const twentyFourHour = normalized.match(/\b(?:at\s*)?([01]?\d|2[0-3]):([0-5]\d)\b/)
+  if (twentyFourHour) return `${String(Number(twentyFourHour[1])).padStart(2, '0')}:${twentyFourHour[2]}`
+  const hourOnly = normalized.match(/\bat\s+(8|9|1[0-9]|20)\b/)
+  return hourOnly ? `${String(Number(hourOnly[1])).padStart(2, '0')}:00` : null
+}
+
 function getTimeSlots(date) {
   const today = localDateString()
   const currentHour = new Date().getHours()
@@ -306,10 +367,29 @@ function Classrooms({ rooms, bookings, setBookings }) {
     window.speechSynthesis.speak(utterance)
   }
 
+  const getAvailableRoomsForSlot = async (roomList, date, slot) => {
+    const end = `${String(Number(slot.slice(0, 2)) + 1).padStart(2, '0')}:00`
+    if (isSupabaseConfigured) {
+      const result = await getRoomAvailability(date, slot, end)
+      const statuses = new Map(result.map(item => [String(item.classroom_id), item.status]))
+      return roomList.filter(room => statuses.get(String(room.id)) === 'available')
+    }
+
+    return roomList.filter(room => room.status !== 'restricted' && !bookings.some(booking =>
+      (booking.classroomId === room.id || booking.room === room.room) &&
+      booking.date === date && booking.status === 'confirmed' &&
+      slot < booking.end && end > booking.start
+    ))
+  }
+
   const findSmartMatch = async ({
     attendeeCount = Number(matchStudents),
     requiredFacilities = Object.keys(matchFacilities).filter(facility => matchFacilities[facility]),
     voiceResponse = false,
+    targetDate = selectedDate,
+    targetSlot = activeSlot,
+    targetBuilding = building,
+    allBuildingFloors = false,
   } = {}) => {
     const respond = message => {
       if (!voiceResponse) return
@@ -324,11 +404,14 @@ function Classrooms({ rooms, bookings, setBookings }) {
       return
     }
 
-    const suitableRooms = filtered.filter(room =>
+    const searchRooms = voiceResponse
+      ? rooms.filter(room => room.building === targetBuilding)
+      : filtered
+    const suitableRooms = searchRooms.filter(room =>
       room.capacity >= attendeeCount && requiredFacilities.every(facility => room[facility])
     )
     if (!suitableRooms.length) {
-      const message = 'No room matches this capacity and facility combination. Try reducing the class size or changing the requirements.'
+      const message = `No room in ${targetBuilding} matches this capacity and facility combination. Try reducing the class size or changing the requirements.`
       setSmartResult({
         type: 'none',
         message,
@@ -337,63 +420,53 @@ function Classrooms({ rooms, bookings, setBookings }) {
       return
     }
 
-    const currentlyAvailable = roomsForSlot
-      .filter(room => room.status === 'available' && suitableRooms.some(suitable => suitable.id === room.id))
-    if (currentlyAvailable.length) {
-      const rankedRooms = rankMatches(currentlyAvailable)
-      setSmartResult({ type: 'current', date: selectedDate, slot: activeSlot, rooms: rankedRooms })
-      const bestRoom = rankedRooms[0]
-      const dateLabel = new Date(`${selectedDate}T00:00:00`).toLocaleDateString('en-IN', {
-        weekday: 'long',
-        day: 'numeric',
-        month: 'long',
-      })
-      respond(`For ${dateLabel} at ${formatTime(activeSlot)}, I found ${rankedRooms.length} available ${rankedRooms.length === 1 ? 'classroom' : 'classrooms'}. The best match is ${bestRoom.room}, with ${bestRoom.capacity} seats, in ${bestRoom.building}, floor ${bestRoom.floor}.`)
-      return
-    }
-
-    setSmartSearching(true)
-    setSmartResult(null)
+    if (voiceResponse) setSmartSearching(true)
     try {
-      const nextDate = localDateString(new Date(new Date(`${selectedDate}T00:00:00`).getTime() + 86400000))
+      const currentlyAvailable = voiceResponse
+        ? await getAvailableRoomsForSlot(suitableRooms, targetDate, targetSlot)
+        : roomsForSlot.filter(room => room.status === 'available' && suitableRooms.some(suitable => suitable.id === room.id))
+
+      if (currentlyAvailable.length) {
+        const rankedRooms = rankMatches(currentlyAvailable)
+        setSmartResult({ type: 'current', date: targetDate, slot: targetSlot, rooms: rankedRooms })
+        const bestRoom = rankedRooms[0]
+        if (voiceResponse && allBuildingFloors) setFloor(bestRoom.floor)
+        const dateLabel = new Date(`${targetDate}T00:00:00`).toLocaleDateString('en-IN', {
+          weekday: 'long',
+          day: 'numeric',
+          month: 'long',
+        })
+        respond(`For ${dateLabel} at ${formatTime(targetSlot)}, I found ${rankedRooms.length} available ${rankedRooms.length === 1 ? 'classroom' : 'classrooms'} in ${targetBuilding}. The best match is ${bestRoom.room}, with ${bestRoom.capacity} seats, on floor ${bestRoom.floor}.`)
+        return
+      }
+
+      setSmartSearching(true)
+      setSmartResult(null)
+      const nextDate = localDateString(new Date(new Date(`${targetDate}T00:00:00`).getTime() + 86400000))
       const candidates = [
-        ...timeSlots.filter(slot => slot.start > activeSlot).slice(0, 3).map(slot => ({ date: selectedDate, slot })),
+        ...getTimeSlots(targetDate).filter(slot => slot.start > targetSlot).slice(0, 3).map(slot => ({ date: targetDate, slot })),
         ...getTimeSlots(nextDate).slice(0, 3).map(slot => ({ date: nextDate, slot })),
       ]
       const alternatives = await Promise.all(candidates.map(async candidate => {
-        let statuses
-        if (isSupabaseConfigured) {
-          const end = `${String(Number(candidate.slot.start.slice(0, 2)) + 1).padStart(2, '0')}:00`
-          const result = await getRoomAvailability(candidate.date, candidate.slot.start, end)
-          statuses = new Map(result.map(item => [item.classroom_id, item.status]))
-        } else {
-          statuses = new Map(suitableRooms.map(room => {
-            const end = candidate.slot.end
-            const conflict = bookings.some(booking =>
-              (booking.classroomId === room.id || booking.room === room.room) &&
-              booking.date === candidate.date && booking.status === 'confirmed' &&
-              candidate.slot.start < booking.end && end > booking.start
-            )
-            return [room.id, room.status === 'restricted' ? 'restricted' : conflict ? 'reserved' : 'available']
-          }))
-        }
+        const availableRooms = await getAvailableRoomsForSlot(suitableRooms, candidate.date, candidate.slot.start)
         return {
           ...candidate,
-          rooms: rankMatches(suitableRooms.filter(room => statuses.get(room.id) === 'available')),
+          rooms: rankMatches(availableRooms),
         }
       }))
       const alternative = alternatives.find(candidate => candidate.rooms.length)
       if (alternative) {
         setSmartResult({ type: 'alternative', ...alternative })
         const bestRoom = alternative.rooms[0]
+        if (voiceResponse && allBuildingFloors) setFloor(bestRoom.floor)
         respond(`No matching classroom is free at the selected time. The nearest available match is ${bestRoom.room} on ${alternative.date} at ${formatTime(alternative.slot.start)}.`)
       } else {
-        const message = 'No matching room was found in the next available slots. Try another date or adjust your requirements.'
+        const message = `No matching room was found in ${targetBuilding} in the next available slots. Try another date or adjust your requirements.`
         setSmartResult({ type: 'none', message })
         respond(message)
       }
     } catch (error) {
-      setToast(`Could not find an alternative slot: ${error.message}`)
+      setToast(`Could not check room availability: ${error.message}`)
       const message = 'Availability could not be checked. Please try again.'
       setSmartResult({ type: 'none', message })
       respond(message)
@@ -422,7 +495,7 @@ function Classrooms({ rooms, bookings, setBookings }) {
       const normalized = transcript.toLowerCase()
       setVoiceTranscript(transcript)
 
-      const attendeeMatch = normalized.match(/\b(?:for|accommodate|accommodating)\s+(\d+)\b/) ||
+      const attendeeMatch = normalized.match(/\b(?:capacity|class size|for|accommodate|accommodating)\s*(?:of\s*)?(\d+)\b/) ||
         normalized.match(/\b(\d+)\s+(?:students?|people|attendees|persons?|seats)\b/)
       const attendeeCount = attendeeMatch ? Number(attendeeMatch[1]) : Number(matchStudents)
       const facilityPatterns = {
@@ -435,11 +508,23 @@ function Classrooms({ rooms, bookings, setBookings }) {
       const requestedFacilities = spokenFacilities.length
         ? spokenFacilities
         : Object.keys(matchFacilities).filter(facility => matchFacilities[facility])
+      const normalizedBuildingText = normalized.replace(/&/g, 'and')
+      const buildingOptions = [
+        { name: 'Science & Technology', phrases: ['science and technology', 'science technology', 'science and tech', 's and t'] },
+        { name: 'Engineering Block', phrases: ['engineering block', 'engineering'] },
+        { name: 'Main Auditorium', phrases: ['main auditorium', 'auditorium', 'main hall'] },
+      ]
+      const buildingMatch = buildingOptions.find(option => option.phrases.some(phrase => normalizedBuildingText.includes(phrase)))
+      const targetBuilding = buildingMatch?.name || building
+      const targetDate = parseSpokenDate(normalized) || selectedDate
+      const spokenTime = parseSpokenTime(normalized)
+      const targetSlots = getTimeSlots(targetDate)
+      const targetSlot = spokenTime || (targetSlots.some(slot => slot.start === activeSlot) ? activeSlot : targetSlots[0]?.start)
       const updatedFacilities = Object.fromEntries(Object.keys(matchFacilities).map(facility => [
         facility,
         requestedFacilities.includes(facility),
       ]))
-      const dateLabel = new Date(`${selectedDate}T00:00:00`).toLocaleDateString('en-IN', {
+      const dateLabel = new Date(`${targetDate}T00:00:00`).toLocaleDateString('en-IN', {
         weekday: 'long',
         day: 'numeric',
         month: 'long',
@@ -447,12 +532,29 @@ function Classrooms({ rooms, bookings, setBookings }) {
 
       setMatchStudents(String(attendeeCount))
       setMatchFacilities(updatedFacilities)
+      setBuilding(targetBuilding)
+      setSelectedDate(targetDate)
+      setSelectedSlot(targetSlot || '')
       setSmartResult(null)
-      setVoiceStatus(`Checking ${attendeeCount} students for ${dateLabel} at ${formatTime(activeSlot)}…`)
+      if (!targetSlots.some(slot => slot.start === targetSlot)) {
+        const message = targetSlots.length
+          ? `I couldn't find a bookable hourly slot at ${spokenTime ? formatTime(spokenTime) : 'that time'} on ${dateLabel}. Please ask for an available hour, such as 10 AM.`
+          : `There are no bookable time slots on ${dateLabel}. Please say another date.`
+        setSmartResult({ type: 'none', message })
+        setVoiceStatus(message)
+        speakAssistant(message)
+        return
+      }
+
+      setVoiceStatus(`Checking ${attendeeCount} students in ${targetBuilding} for ${dateLabel} at ${formatTime(targetSlot)}…`)
       findSmartMatch({
         attendeeCount,
         requiredFacilities: requestedFacilities,
         voiceResponse: true,
+        targetDate,
+        targetSlot,
+        targetBuilding,
+        allBuildingFloors: true,
       })
     }
     recognition.onerror = event => {
@@ -613,7 +715,7 @@ function Classrooms({ rooms, bookings, setBookings }) {
         <div className="voice-assistant-copy" role="status" aria-live="polite">
           <strong>Voice assistant</strong>
           <p>{voiceStatus || (voiceSupported
-            ? 'Try “find a room for 40 students with a projector”. It checks the date and time selected above.'
+            ? 'Try “find a room with capacity 40 in Engineering Block tomorrow at 10 AM”. Voice search checks every floor in that building.'
             : 'Voice input needs a supported browser such as Chrome or Edge. You can still use the date, time, and SmartMatch controls above.')}</p>
           {voiceTranscript && <small>You said: “{voiceTranscript}”</small>}
         </div>
