@@ -253,9 +253,284 @@ function UserDashboard({ rooms, bookings }) {
   </>
 }
 
+function ClassroomThreeView({ building, rooms, floorCount, selectedFloor, selectedDate, activeSlot, onSelectRoom }) {
+  const mountRef = useRef(null)
+  const controlsRef = useRef(null)
+  const onSelectRoomRef = useRef(onSelectRoom)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    onSelectRoomRef.current = onSelectRoom
+  }, [onSelectRoom])
+
+  useEffect(() => {
+    const container = mountRef.current
+    if (!container) return undefined
+
+    let cancelled = false
+    let disposeScene = () => {}
+    const initializeScene = async () => {
+    const [THREE, { OrbitControls }] = await Promise.all([
+      import('three'),
+      import('three/addons/controls/OrbitControls.js'),
+    ])
+    if (cancelled) return
+
+    let renderer
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })
+    } catch {
+      setError('WebGL is unavailable in this browser. Switch back to Cards view to browse classrooms.')
+      return
+    }
+
+    setError('')
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+    renderer.shadowMap.enabled = true
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap
+    renderer.outputColorSpace = THREE.SRGBColorSpace
+    renderer.domElement.className = 'three-classroom-canvas'
+    renderer.domElement.tabIndex = 0
+    renderer.domElement.setAttribute('aria-label', `${building} interactive 3D classroom model. Drag to rotate, scroll to zoom, and click a classroom to view its details.`)
+    container.appendChild(renderer.domElement)
+
+    const scene = new THREE.Scene()
+    scene.background = new THREE.Color('#edf2f9')
+    const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 200)
+    const modelHeight = Math.max(floorCount - 1, 0) * 1.8
+    camera.position.set(15, modelHeight + 10, 18)
+    const target = new THREE.Vector3(0, modelHeight / 2 + 0.6, 0)
+    camera.lookAt(target)
+
+    const controls = new OrbitControls(camera, renderer.domElement)
+    controls.enableDamping = true
+    controls.dampingFactor = 0.08
+    controls.enablePan = true
+    controls.minDistance = 7
+    controls.maxDistance = 42
+    controls.maxPolarAngle = Math.PI * 0.49
+    controls.target.copy(target)
+    controls.saveState()
+    controlsRef.current = controls
+
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x8794a8, 2.1))
+    const keyLight = new THREE.DirectionalLight(0xffffff, 2.2)
+    keyLight.position.set(8, modelHeight + 14, 10)
+    keyLight.castShadow = true
+    keyLight.shadow.mapSize.set(1024, 1024)
+    scene.add(keyLight)
+
+    const ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(80, 80),
+      new THREE.MeshStandardMaterial({ color: 0xe7edf5, roughness: 1 }),
+    )
+    ground.rotation.x = -Math.PI / 2
+    ground.position.y = -0.08
+    ground.receiveShadow = true
+    scene.add(ground)
+    const grid = new THREE.GridHelper(34, 34, 0xc3cedd, 0xd7e0eb)
+    grid.position.y = -0.04
+    scene.add(grid)
+
+    const roomMeshes = []
+    const statusColors = {
+      available: '#16a34a',
+      occupied: '#dc2626',
+      reserved: '#d97706',
+      restricted: '#64748b',
+      checking: '#64748b',
+      unknown: '#64748b',
+    }
+
+    const createLabelTexture = (title, subtitle, background, width = 512, height = 192) => {
+      const canvas = document.createElement('canvas')
+      canvas.width = width
+      canvas.height = height
+      const context = canvas.getContext('2d')
+      context.fillStyle = background
+      context.fillRect(0, 0, width, height)
+      context.fillStyle = '#ffffff'
+      context.textAlign = 'center'
+      context.font = `bold ${title.length > 18 ? 42 : 52}px Arial`
+      context.fillText(title, width / 2, height * 0.45, width - 32)
+      if (subtitle) {
+        context.font = 'bold 30px Arial'
+        context.fillText(subtitle, width / 2, height * 0.76, width - 32)
+      }
+      const texture = new THREE.CanvasTexture(canvas)
+      texture.colorSpace = THREE.SRGBColorSpace
+      return texture
+    }
+
+    const createLabel = (title, subtitle, background, width = 512, height = 192) => {
+      const texture = createLabelTexture(title, subtitle, background, width, height)
+      const material = new THREE.SpriteMaterial({ map: texture, transparent: true, depthWrite: false })
+      const sprite = new THREE.Sprite(material)
+      sprite.scale.set(width / 128, height / 128, 1)
+      return sprite
+    }
+
+    const floorNumbers = Array.from({ length: floorCount }, (_, index) => floorCount - index)
+    floorNumbers.forEach(floorNumber => {
+      const floorY = 0.55 + (floorNumber - 1) * 1.8
+      const isSelected = floorNumber === selectedFloor
+      const slabSide = new THREE.MeshStandardMaterial({ color: isSelected ? 0xb9b5f6 : 0xb9c5d5, roughness: 0.84 })
+      const slabTop = new THREE.MeshStandardMaterial({ color: isSelected ? 0xf0efff : 0xf8fafc, roughness: 0.9 })
+      const slab = new THREE.Mesh(
+        new THREE.BoxGeometry(15, 0.24, 11),
+        [slabSide, slabSide, slabTop, slabSide, slabSide, slabSide],
+      )
+      slab.position.set(0, floorY, 0)
+      slab.receiveShadow = true
+      scene.add(slab)
+
+      const floorLabel = createLabel(`FLOOR ${floorNumber}`, isSelected ? 'SELECTED' : '', isSelected ? '#5046e5' : '#64748b', 384, 160)
+      floorLabel.position.set(-6.3, floorY + 0.7, -4.55)
+      floorLabel.scale.set(2.4, 1, 1)
+      scene.add(floorLabel)
+
+      const floorRooms = rooms.filter(room => room.floor === floorNumber)
+      const columns = Math.min(5, Math.max(1, Math.ceil(Math.sqrt(floorRooms.length * 1.35))))
+      const rows = Math.ceil(floorRooms.length / columns)
+      floorRooms.forEach((room, index) => {
+        const color = statusColors[room.status] || statusColors.unknown
+        const sideMaterial = new THREE.MeshStandardMaterial({
+          color: new THREE.Color(color).multiplyScalar(0.68),
+          roughness: 0.72,
+        })
+        const topMaterial = new THREE.MeshStandardMaterial({
+          map: createLabelTexture(room.room, `${room.status.toUpperCase()} · ${room.capacity} SEATS`, color),
+          roughness: 0.82,
+        })
+        const roomGeometry = new THREE.BoxGeometry(1.7, 0.72, 1.35)
+        const roomMesh = new THREE.Mesh(roomGeometry, [
+          sideMaterial, sideMaterial, topMaterial, sideMaterial, sideMaterial, sideMaterial,
+        ])
+        const column = index % columns
+        const row = Math.floor(index / columns)
+        roomMesh.position.set(
+          (column - (columns - 1) / 2) * 2.35,
+          floorY + 0.6,
+          (row - (rows - 1) / 2) * 2.15,
+        )
+        roomMesh.castShadow = true
+        roomMesh.receiveShadow = true
+        roomMesh.userData.room = room
+        roomMesh.userData.selectable = room.status !== 'checking' && room.status !== 'unknown'
+        scene.add(roomMesh)
+        roomMeshes.push(roomMesh)
+      })
+    })
+
+    const buildingLabel = createLabel(building.toUpperCase(), `${selectedDate} · ${activeSlot ? formatTime(activeSlot) : 'NO TIME'}`, '#172033', 768, 160)
+    buildingLabel.position.set(0, modelHeight + 2.7, -5.7)
+    buildingLabel.scale.set(4.8, 1, 1)
+    scene.add(buildingLabel)
+
+    const raycaster = new THREE.Raycaster()
+    const pointer = new THREE.Vector2()
+    let hoveredRoom = null
+    const setHoveredRoom = nextRoom => {
+      if (hoveredRoom === nextRoom) return
+      if (hoveredRoom) {
+        hoveredRoom.material[2].emissive.setHex(0x000000)
+        hoveredRoom.material[2].emissiveIntensity = 0
+      }
+      hoveredRoom = nextRoom
+      if (hoveredRoom) {
+        hoveredRoom.material[2].emissive.setHex(0x3322aa)
+        hoveredRoom.material[2].emissiveIntensity = 0.22
+      }
+    }
+    const pickRoom = event => {
+      const bounds = renderer.domElement.getBoundingClientRect()
+      pointer.x = ((event.clientX - bounds.left) / bounds.width) * 2 - 1
+      pointer.y = -((event.clientY - bounds.top) / bounds.height) * 2 + 1
+      raycaster.setFromCamera(pointer, camera)
+      return raycaster.intersectObjects(roomMeshes, false)[0]?.object || null
+    }
+    const onCanvasClick = event => {
+      const roomMesh = pickRoom(event)
+      if (roomMesh?.userData.selectable) onSelectRoomRef.current(roomMesh.userData.room)
+    }
+    const onPointerMove = event => {
+      const roomMesh = pickRoom(event)
+      const selectableRoom = roomMesh?.userData.selectable ? roomMesh : null
+      setHoveredRoom(selectableRoom)
+      renderer.domElement.style.cursor = selectableRoom ? 'pointer' : 'grab'
+    }
+    renderer.domElement.addEventListener('click', onCanvasClick)
+    renderer.domElement.addEventListener('pointermove', onPointerMove)
+
+    let animationFrame
+    const render = () => {
+      animationFrame = window.requestAnimationFrame(render)
+      controls.update()
+      renderer.render(scene, camera)
+    }
+    const resize = () => {
+      const width = Math.max(container.clientWidth, 1)
+      const height = Math.max(container.clientHeight, 420)
+      renderer.setSize(width, height)
+      camera.aspect = width / height
+      camera.updateProjectionMatrix()
+    }
+    resize()
+    render()
+    const resizeObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(resize)
+    resizeObserver?.observe(container)
+    window.addEventListener('resize', resize)
+    setError('')
+
+    disposeScene = () => {
+      window.cancelAnimationFrame(animationFrame)
+      window.removeEventListener('resize', resize)
+      resizeObserver?.disconnect()
+      renderer.domElement.removeEventListener('click', onCanvasClick)
+      renderer.domElement.removeEventListener('pointermove', onPointerMove)
+      controls.dispose()
+      controlsRef.current = null
+      const disposedMaterials = new Set()
+      scene.traverse(object => {
+        object.geometry?.dispose()
+        const materials = Array.isArray(object.material) ? object.material : object.material ? [object.material] : []
+        materials.forEach(material => {
+          if (!disposedMaterials.has(material)) {
+            material.map?.dispose()
+            material.dispose()
+            disposedMaterials.add(material)
+          }
+        })
+      })
+      renderer.dispose()
+      renderer.domElement.remove()
+    }
+    }
+
+    initializeScene().catch(error => {
+      if (!cancelled) setError(`Could not load the 3D classroom view: ${error.message}`)
+    })
+    return () => {
+      cancelled = true
+      disposeScene()
+    }
+  }, [building, rooms, floorCount, selectedFloor, selectedDate, activeSlot])
+
+  return <section className="building-3d-scene" aria-label={`${building} interactive 3D classroom view`}>
+    <div className="building-3d-heading">
+      <div><h2>{building}</h2><p>All floors · availability for {selectedDate} at {activeSlot ? formatTime(activeSlot) : 'no selected time'}</p></div>
+      <button className="three-view-reset" type="button" onClick={() => controlsRef.current?.reset()}>Reset view</button>
+    </div>
+    <p className="three-view-instructions">Drag to rotate · scroll or pinch to zoom · click a room to open its details.</p>
+    <div className="three-view-canvas" ref={mountRef} />
+    {error && <p className="three-view-error" role="alert">{error}</p>}
+  </section>
+}
+
 function Classrooms({ rooms, bookings, setBookings }) {
   const [building, setBuilding] = useState('Science & Technology')
   const [floor, setFloor] = useState(3)
+  const [classroomView, setClassroomView] = useState('cards')
   const [search, setSearch] = useState('')
   const [filtersOpen, setFiltersOpen] = useState(false)
   const [minimumCapacity, setMinimumCapacity] = useState('')
@@ -335,13 +610,14 @@ function Classrooms({ rooms, bookings, setBookings }) {
     return () => { active = false }
   }, [activeSlot, availabilityKey, selectedDate, bookings, rooms])
 
-  const filtered = useMemo(() => rooms.filter(r =>
-    r.building === building && r.floor === floor &&
+  const filteredBuilding = useMemo(() => rooms.filter(r =>
+    r.building === building &&
     r.room.toLowerCase().includes(search.toLowerCase()) &&
     r.capacity >= (Number(minimumCapacity) || 0) &&
     (!filters.ac || r.ac) && (!filters.smartboard || r.smartboard) &&
     (!filters.projector || r.projector) && (!filters.wifi || r.wifi)
-  ), [rooms, building, floor, search, filters, minimumCapacity])
+  ), [rooms, building, search, filters, minimumCapacity])
+  const filtered = useMemo(() => filteredBuilding.filter(room => room.floor === floor), [filteredBuilding, floor])
 
   const roomsForSlot = useMemo(() => filtered.map(room => ({
     ...room,
@@ -353,6 +629,17 @@ function Classrooms({ rooms, bookings, setBookings }) {
           : 'checking'
         : demoAvailability[room.id] || 'unknown',
   })), [filtered, activeSlot, availabilityResult, availabilityKey, demoAvailability])
+  const roomsAcrossFloorsForSlot = useMemo(() => filteredBuilding.map(room => ({
+    ...room,
+    status: !activeSlot
+      ? 'unknown'
+      : isSupabaseConfigured
+        ? availabilityResult.key === availabilityKey
+          ? availabilityResult.statuses[room.id] || 'unknown'
+          : 'checking'
+        : demoAvailability[room.id] || 'unknown',
+  })), [filteredBuilding, activeSlot, availabilityResult, availabilityKey, demoAvailability])
+  const buildingFloorCount = buildings.find(item => item.name === building)?.floors || 1
 
   const rankMatches = (matchingRooms) => matchingRooms
     .sort((a, b) => a.capacity - b.capacity || b.id - a.id)
@@ -743,15 +1030,32 @@ function Classrooms({ rooms, bookings, setBookings }) {
       </div>}
       {smartResult?.type === 'none' && <p className="smart-empty">{smartResult.message}</p>}
     </section>
+    <div className="classroom-view-toolbar">
+      <div><strong>Classroom display</strong><span>3D view shows the whole building; cards stay available as before.</span></div>
+      <div className="classroom-view-toggle" role="group" aria-label="Classroom display mode">
+        <button type="button" className={classroomView === 'cards' ? 'active' : ''} aria-pressed={classroomView === 'cards'} onClick={() => setClassroomView('cards')}>Cards</button>
+        <button type="button" className={classroomView === '3d' ? 'active' : ''} aria-pressed={classroomView === '3d'} onClick={() => setClassroomView('3d')}>3D building</button>
+      </div>
+    </div>
     <div className="legend"><span><i className="green-dot" />Available for this slot</span><span><i className="red-dot" />Occupied now</span><span><i className="yellow-dot" />Reserved</span><span><i className="grey-dot" />Restricted</span></div>
-    <div className="room-grid">
+    {classroomView === 'cards' && <div className="room-grid">
       {roomsForSlot.map(room => <button className={`room-card ${room.status}`} key={room.id} onClick={() => setSelected(room)} disabled={room.status === 'checking' || room.status === 'unknown'}>
         <div className="room-card-top"><strong>{room.room}</strong><span className={`status-pill ${room.status}`}>{room.status === 'checking' ? 'Checking…' : room.status === 'unknown' ? 'Unavailable' : room.status}</span></div>
         <div className="room-card-icon"><Building2 size={34} /></div>
         <div className="room-meta"><span><Users size={15} /> {room.capacity}</span><span><Wind size={15} /> {room.ac ? 'AC' : 'No AC'}</span></div>
       </button>)}
-    </div>
-    {!filtered.length && <div className="empty-state"><Building2 size={38} /><h3>No classrooms match</h3><p>Try clearing filters or choosing another floor.</p></div>}
+    </div>}
+    {classroomView === '3d' && filteredBuilding.length > 0 && <ClassroomThreeView
+      building={building}
+      rooms={roomsAcrossFloorsForSlot}
+      floorCount={buildingFloorCount}
+      selectedFloor={floor}
+      selectedDate={selectedDate}
+      activeSlot={activeSlot}
+      onSelectRoom={room => setSelected(room)}
+    />}
+    {classroomView === 'cards' && !filtered.length && <div className="empty-state"><Building2 size={38} /><h3>No classrooms match</h3><p>Try clearing filters or choosing another floor.</p></div>}
+    {classroomView === '3d' && !filteredBuilding.length && <div className="empty-state"><Building2 size={38} /><h3>No classrooms match</h3><p>Try clearing filters or choosing another building.</p></div>}
     {selected && <div className="modal-backdrop" onClick={() => setSelected(null)}><section className="modal" onClick={e => e.stopPropagation()}>
       <div className="modal-heading"><div><span>{selected.building} · Floor {selected.floor}</span><h2>{selected.room}</h2></div><button onClick={() => setSelected(null)}><X size={20} /></button></div>
       <div className="modal-details"><span><Users /> Capacity <strong>{selected.capacity}</strong></span><span><Wind /> Air conditioning <strong>{selected.ac ? 'Yes' : 'No'}</strong></span><span><Presentation /> Smartboard <strong>{selected.smartboard ? 'Yes' : 'No'}</strong></span><span><Monitor /> Projector <strong>{selected.projector ? 'Yes' : 'No'}</strong></span></div>
